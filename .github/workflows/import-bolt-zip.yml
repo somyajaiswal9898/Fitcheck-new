@@ -1,0 +1,71 @@
+name: Import FITCHECK ZIP
+
+on:
+  push:
+    paths:
+      - "fitcheck-bolt.zip"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract project into repository root
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import zipfile, shutil, sys
+
+          archive = Path("fitcheck-bolt.zip")
+          if not archive.exists():
+              print("fitcheck-bolt.zip was not found.")
+              sys.exit(1)
+
+          with zipfile.ZipFile(archive) as z:
+              names = z.namelist()
+              package_files = [n for n in names if n.endswith("/package.json") or n == "package.json"]
+              if not package_files:
+                  print("Could not find package.json in the ZIP.")
+                  sys.exit(1)
+              package_path = min(package_files, key=lambda n: n.count("/"))
+              project_prefix = package_path.rsplit("/", 1)[0] + "/" if "/" in package_path else ""
+
+              for name in names:
+                  if not name.startswith(project_prefix):
+                      continue
+                  relative = name[len(project_prefix):]
+                  if not relative or relative.startswith(".git/") or relative == ".git":
+                      continue
+                  parts = Path(relative).parts
+                  if "node_modules" in parts:
+                      continue
+                  target = Path(relative)
+                  if name.endswith("/"):
+                      target.mkdir(parents=True, exist_ok=True)
+                      continue
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  with z.open(name) as src, target.open("wb") as dst:
+                      shutil.copyfileobj(src, dst)
+
+          archive.unlink()
+          PY
+
+      - name: Commit imported project
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Import FITCHECK project from Bolt ZIP"
+            git push
+          fi
